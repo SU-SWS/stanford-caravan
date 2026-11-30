@@ -32,8 +32,26 @@ export COMPOSER_NO_INTERACTION=1
 export COMPOSER_NO_BLOCKING=1
 
 audit() {
+  # Audit a copy of composer.json whose policy always reports advisories. A
+  # site's `"policy": false` or `policy.advisories.audit: ignore` makes
+  # Composer 2.11.3+ skip advisories and still succeed, which would look like
+  # a clean audit. The site's ignore lists are kept. COMPOSER points composer
+  # at the copy and its lock; the working directory stays the site root, so
+  # relative path repositories still resolve.
+  jq '.config.policy = ((.config.policy | if type == "object" then . else {} end) * {advisories: {audit: "report"}})' \
+    composer.json > "$OUT/audit-composer.json"
+  cp composer.lock "$OUT/audit-composer.lock"
   # `composer audit` exits non-zero when it finds advisories; that's expected.
-  composer audit --locked --format=json --abandoned=ignore --no-plugins 2>/dev/null || true
+  # Its JSON is the check: without an "advisories" key, nothing was audited.
+  COMPOSER="$OUT/audit-composer.json" composer audit --locked --format=json --abandoned=ignore --no-plugins \
+    > "$OUT/audit.out" 2> "$OUT/audit.err" || true
+  if ! jq -e 'has("advisories")' "$OUT/audit.out" > /dev/null 2>&1; then
+    echo "::error::composer audit didn't report advisories, so the lock wasn't audited." >&2
+    cat "$OUT/audit.err" "$OUT/audit.out" >&2
+    return 1
+  fi
+  cat "$OUT/audit.out"
+  rm -f "$OUT/audit-composer.json" "$OUT/audit-composer.lock" "$OUT/audit.out" "$OUT/audit.err"
 }
 
 # Advisories in scope, one "package<TAB>advisoryId<TAB>title<TAB>link" per line.
