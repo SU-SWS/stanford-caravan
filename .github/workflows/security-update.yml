@@ -94,7 +94,12 @@
 #                           package pull requests by hand; the site branch and
 #                           pull request fall back to the workflow token, which
 #                           doesn't start GitHub Actions workflows.
-#   SLACK_WEBHOOK_URL       "Ready to deploy" and failure messages.
+#   SLACK_BOT_TOKEN         Slack bot token with chat:write, used with the
+#                           SLACK_CHANNEL variable: a short summary, with
+#                           the details in its thread.
+#   SLACK_WEBHOOK_URL       Used when there's no bot token, or posting with it
+#                           fails: one message, with the details folded
+#                           under "Show more".
 #   STANFORD_ENCRYPT        Passed to the site as an environment variable, for
 #                           sites whose settings need it.
 
@@ -165,6 +170,8 @@ on:
       ACSF_KEY:
         required: false
       CONFIG_PR_TOKEN:
+        required: false
+      SLACK_BOT_TOKEN:
         required: false
       SLACK_WEBHOOK_URL:
         required: false
@@ -650,55 +657,54 @@ jobs:
           [[ -z "$PAT" ]] || echo "::warning::Couldn't open the pull request with CONFIG_PR_TOKEN; using the workflow token, so pull_request workflows won't start on their own."
           GH_TOKEN="$SITE_GH_TOKEN" bash "$TOOLS/scripts/hotfix-pr.sh" "$REPORT_DIR" "$VERSION" "$TAG"
 
-      # Step 2h.
+      # Step 2h. A short summary, with the details in its thread (bot token)
+      # or folded under it (webhook).
       - name: Notify Slack
         id: notify
         if: steps.update.outputs.result == 'fixed' && !steps.version.outputs.skip && !env.DRY_RUN
         env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           DB_UPDATES: ${{ steps.sitetest.outputs.db_updates }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if [[ -z "$SLACK_WEBHOOK_URL" ]]; then
-            echo "::notice::SLACK_WEBHOOK_URL isn't set; skipping the Slack notification."
+          source "$TOOLS/scripts/lib.sh"
+          if ! slack_configured; then
+            echo "::notice::Slack isn't configured (SLACK_BOT_TOKEN and SLACK_CHANNEL, or SLACK_WEBHOOK_URL); skipping the notification."
             exit 0
           fi
-          source "$TOOLS/scripts/lib.sh"
           # Production packages only; dev packages aren't in the artifact.
           jq -r '.["packages-dev"][]?.name' composer.lock > "$REPORT_DIR/dev-packages.txt"
           packages=$(tail -n +3 "$REPORT_DIR/changes.md" \
             | awk -F' *\\| *' 'NR == FNR { dev[$0] = 1; next } !($2 in dev) { printf "• `%s` %s → %s\n", $2, $3, $4 }' "$REPORT_DIR/dev-packages.txt" -)
-          advisories=$(cut -f2,4 "$REPORT_DIR/advisories.tsv" | sort -u | awk -F'\t' '{ printf "<%s|%s>  ", $2, $1 }')
+          advisory_count=$(cut -f2 "$REPORT_DIR/advisories.tsv" | sort -u | grep -c .)
+          vulnerable=$(cut -f1 "$REPORT_DIR/advisories.tsv" | sort -u | awk '{ printf "%s`%s`", sep, $0; sep = ", " }')
+          config_dirs=0
+          [[ -s "$REPORT_DIR/config-notes.txt" ]] && config_dirs=$(grep -c . "$REPORT_DIR/config-notes.txt")
+
+          # The summary: what to deploy and whether it needs care.
+          status="*Fixes:* $advisory_count $( (( advisory_count == 1 )) && echo advisory || echo advisories) in $vulnerable"
           if (( ${DB_UPDATES:-0} > 0 )); then
-            # Slack sections hold 3000 characters; list the first 15.
-            updates=":warning: *Database updates required ($DB_UPDATES):*"$'\n'"$(sed 's/^- /• /' "$REPORT_DIR/db-updates.md" | head -n 15 | slack_escape)"
-            (( DB_UPDATES > 15 )) && updates+=$'\n'"…and $(( DB_UPDATES - 15 )) more (see the workflow run)"
+            status+=$'\n'":warning: $DB_UPDATES database $( (( DB_UPDATES == 1 )) && echo update || echo updates) required"
           else
-            updates=":white_check_mark: No database updates."
+            status+=$'\n'":white_check_mark: No database updates"
           fi
-          # Always say whether config changes, like the database updates.
-          if [[ -s "$REPORT_DIR/config-notes.txt" ]]; then
-            dirs=$(grep -c . "$REPORT_DIR/config-notes.txt")
-            (( dirs == 1 )) && dirs+=" config directory" || dirs+=" config directories"
-            updates+=$'\n'":warning: *Configuration changes required ($dirs):*"$'\n'"$(sed 's/^- /• /' "$REPORT_DIR/config-notes.txt" | slack_escape)"
+          if (( config_dirs > 0 )); then
+            status+=$'\n'":warning: Configuration changes in $config_dirs $( (( config_dirs == 1 )) && echo directory || echo directories); merge the config pull requests before the next release"
           else
-            updates+=$'\n'":white_check_mark: No configuration changes."
+            status+=$'\n'":white_check_mark: No configuration changes"
           fi
-          if [[ -s "$REPORT_DIR/config-prs.txt" ]]; then
-            updates+=$'\n'"Merge before the next release: $(sort -u "$REPORT_DIR/config-prs.txt" | awk '{ printf "%s<%s|%s>", sep, $2, $1; sep = ", " }')"
-          fi
-          if [[ -s "$REPORT_DIR/hotfix-pr.txt" ]]; then
-            updates+=$'\n'"Tests: <$(cat "$REPORT_DIR/hotfix-pr.txt")|hotfix pull request>"
-          fi
+          links=""
+          [[ -s "$REPORT_DIR/hotfix-pr.txt" ]] && links="<$(cat "$REPORT_DIR/hotfix-pr.txt")|Hotfix pull request> · "
+          links+="<$RUN_URL|Workflow run>"
           jq -n \
             --arg tag "$TAG" \
             --arg prod "$PROD_TAG" \
             --arg apps "$(slack_escape <<< "$APPS")" \
             --arg repo "$GITHUB_REPOSITORY" \
-            --arg packages "$packages" \
-            --arg advisories "$advisories" \
-            --arg updates "$updates" \
-            --arg run "$RUN_URL" '
+            --arg status "$status" \
+            --arg links "$links" '
             # Slack rejects the whole message if a text is over 3000 characters.
             def cap: if length > 2900 then .[:2900] + "\n…(see the workflow run)" else . end;
             {
@@ -706,17 +712,48 @@ jobs:
               blocks: [
                 { type: "header", text: { type: "plain_text", text: "Security update ready to deploy" } },
                 { type: "section", text: { type: "mrkdwn", text: ("*Tag:* `\($tag)`\n*Replaces:* `\($prod)`\n*Applications:* \($apps)\n*Repository:* \($repo)" | cap) } },
-                { type: "section", text: { type: "mrkdwn", text: ("*Updated dependencies:*\n\($packages)" | cap) } },
-                { type: "section", text: { type: "mrkdwn", text: ($updates | cap) } },
-                { type: "context", elements: [ { type: "mrkdwn", text: (("Fixes \($advisories)" | cap) + " · <\($run)|Workflow run>") } ] }
+                { type: "section", text: { type: "mrkdwn", text: ($status | cap) } },
+                { type: "context", elements: [ { type: "mrkdwn", text: $links } ] }
               ]
             }' > "$REPORT_DIR/slack.json"
-          curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data @"$REPORT_DIR/slack.json" "$SLACK_WEBHOOK_URL"
+
+          # The details: everything, uncapped (slack_send splits it).
+          {
+            echo "*Advisories:*"
+            # Escape the titles only; the links are mrkdwn.
+            awk -F'\t' '{ t = $3; gsub(/&/, "\\&amp;", t); gsub(/</, "\\&lt;", t); gsub(/>/, "\\&gt;", t)
+              printf "• <%s|%s> `%s`: %s\n", $4, $2, $1, t }' "$REPORT_DIR/advisories.tsv" | sort -u
+            echo
+            echo "*Updated dependencies:*"
+            echo "$packages"
+            echo
+            if (( ${DB_UPDATES:-0} > 0 )); then
+              echo "*Database updates ($DB_UPDATES):*"
+              sed 's/^- /• /' "$REPORT_DIR/db-updates.md" | slack_escape
+            else
+              echo "*Database updates:* none."
+            fi
+            echo
+            if (( config_dirs > 0 )); then
+              echo "*Configuration changes:*"
+              sed 's/^- /• /' "$REPORT_DIR/config-notes.txt" | slack_escape
+              if [[ -s "$REPORT_DIR/config-prs.txt" ]]; then
+                echo
+                echo "*Merge before the next release:*"
+                sort -u "$REPORT_DIR/config-prs.txt" | awk '{ printf "• <%s|%s>\n", $2, $1 }'
+              fi
+            else
+              echo "*Configuration changes:* none."
+            fi
+          } > "$REPORT_DIR/slack-details.md"
+          slack_send "$REPORT_DIR/slack.json" "$REPORT_DIR/slack-details.md"
 
       # Step 2h, on failure. New steps need an id and a line in OUTCOMES.
       - name: Notify Slack of a failure
         if: failure() && !env.DRY_RUN
         env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           VERSION: ${{ steps.version.outputs.version }}
           SITETEST: ${{ steps.sitetest.outcome }}
@@ -735,41 +772,46 @@ jobs:
             ${{ steps.hotfix_pr.outcome }} opening the hotfix pull request
             ${{ steps.notify.outcome }} sending the Slack notification
         run: |
-          if [[ -z "$SLACK_WEBHOOK_URL" ]]; then
-            echo "::notice::SLACK_WEBHOOK_URL isn't set; skipping the Slack notification."
+          source "$TOOLS/scripts/lib.sh"
+          if ! slack_configured; then
+            echo "::notice::Slack isn't configured (SLACK_BOT_TOKEN and SLACK_CHANNEL, or SLACK_WEBHOOK_URL); skipping the notification."
             exit 0
           fi
-          source "$TOOLS/scripts/lib.sh"
           mkdir -p "$REPORT_DIR"
           failed=$(sed -nE 's/^ *failure (.*)$/\1/p' <<< "$OUTCOMES" | head -n1)
-          details="*Failed while:* ${failed:-setting up the job}"
-          details+=$'\n'"*Repository:* $GITHUB_REPOSITORY"
-          details+=$'\n'"*Production tag:* \`$PROD_TAG\` ($APPS)"
-          [[ -n "$VERSION" ]] && details+=$'\n'"*Hotfix version:* \`$VERSION\`"
-          if [[ -s "$REPORT_DIR/changes.md" ]]; then
-            details+=$'\n'"*Updating:* $(tail -n +3 "$REPORT_DIR/changes.md" | awk -F' *\\| *' '{ printf "%s%s %s → %s", sep, $2, $3, $4; sep = ", " }')"
-          fi
-          log=""
-          if [[ "$SITETEST" == failure && -s "$REPORT_DIR/site-test.log" ]]; then
-            # shellcheck disable=SC2016 # Literal backticks.
-            log=$(grep -v '^::' "$REPORT_DIR/site-test.log" | tail -n 20 | cut -c1-200 | sed 's/```/` ` `/g' | slack_escape)
-          fi
-          details=$(slack_escape <<< "$details")
-          jq -n --arg details "$details" --arg log "$log" --arg run "$RUN_URL" '
-            # Slack rejects the whole message if a text is over 3000 characters.
+          summary="*Failed while:* ${failed:-setting up the job}"
+          summary+=$'\n'"*Repository:* $GITHUB_REPOSITORY"
+          summary+=$'\n'"*Production tag:* \`$PROD_TAG\` ($APPS)"
+          summary=$(slack_escape <<< "$summary")
+          jq -n --arg summary "$summary" --arg run "$RUN_URL" '
             def cap: if length > 2900 then .[:2900] + "\n…" else . end;
             {
               text: "Production security update failed",
-              blocks: ([
+              blocks: [
                 { type: "header", text: { type: "plain_text", text: ":x: Production security update failed" } },
-                { type: "section", text: { type: "mrkdwn", text: ($details | cap) } }
-              ] + (if $log == "" then [] else [
-                { type: "section", text: { type: "mrkdwn", text: ("```" + (if ($log | length) > 2800 then "…" + $log[-2800:] else $log end) + "```") } }
-              ] end) + [
+                { type: "section", text: { type: "mrkdwn", text: ($summary | cap) } },
                 { type: "context", elements: [ { type: "mrkdwn", text: "<\($run)|Workflow run>" } ] }
-              ])
+              ]
             }' > "$REPORT_DIR/slack-failure.json"
-          curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data @"$REPORT_DIR/slack-failure.json" "$SLACK_WEBHOOK_URL"
+
+          {
+            [[ -n "$VERSION" ]] && echo "*Hotfix version:* \`$VERSION\`" && echo
+            if [[ -s "$REPORT_DIR/changes.md" ]]; then
+              echo "*Updating:*"
+              tail -n +3 "$REPORT_DIR/changes.md" | awk -F' *\\| *' '{ printf "• `%s` %s → %s\n", $2, $3, $4 }' | slack_escape
+              echo
+            fi
+            if [[ "$SITETEST" == failure && -s "$REPORT_DIR/site-test.log" ]]; then
+              # One section: the last 40 lines, at most 2800 characters.
+              # shellcheck disable=SC2016 # Literal backticks.
+              log=$(grep -v '^::' "$REPORT_DIR/site-test.log" | tail -n 40 | cut -c1-200 | sed 's/```/` ` `/g' | slack_escape)
+              (( ${#log} > 2800 )) && log="…${log: -2800}"
+              echo "*Site test output:*"
+              # shellcheck disable=SC2016 # Literal backticks.
+              printf '```%s```\n' "$log"
+            fi
+          } > "$REPORT_DIR/slack-failure-details.md"
+          slack_send "$REPORT_DIR/slack-failure.json" "$REPORT_DIR/slack-failure-details.md"
 
       - name: Summary
         if: always()

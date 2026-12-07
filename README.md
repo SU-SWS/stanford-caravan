@@ -150,8 +150,9 @@ For each production tag it:
    `YYYY-MM-DD_7.0.3+1`;
 6. opens a pull request from `security/<version>` to the default branch, to
    review the composer changes and run the site's automated tests;
-7. posts to Slack: the tag, updated dependencies, database updates, whether
-   config changes, the pull requests, or what failed.
+7. posts to Slack: a short summary (the tag, whether it needs database updates
+   or config changes, the pull request) with the full details in its thread,
+   or what failed.
 
 Each run writes a job summary and uploads a `security-report-<tag>` artifact
 with the audits, changes, database updates, config patches, site test output,
@@ -241,7 +242,8 @@ Pass them with `secrets: inherit`.
 | `ACQUIA_API_KEY`, `ACQUIA_API_SECRET` | `ref-source: cloud`. |
 | `ACSF_USER`, `ACSF_KEY` | `ref-source: acsf`. |
 | `CONFIG_PR_TOKEN` | Optional. Contents and pull request write access to packages that hold config, such as install profiles, **and to the site repository**. It pushes `security/<version>` and opens the hotfix pull request, so the site's GitHub Actions tests start; GitHub doesn't start workflows for pushes or pull requests made with the workflow's own token. Without it, open the package pull requests by hand from the report, and the site's GitHub Actions tests don't run on their own (CircleCI still builds the branch). |
-| `SLACK_WEBHOOK_URL` | Optional. Slack messages. |
+| `SLACK_BOT_TOKEN` | Optional. A Slack app's bot token with the `chat:write` scope, used with the `SLACK_CHANNEL` variable. Each message is a short summary with the full details (advisories, every updated package, database updates, config changes, or the failing step's output) as a reply in its thread. Invite the app to the channel. |
+| `SLACK_WEBHOOK_URL` | Optional. Used when `SLACK_BOT_TOKEN` or `SLACK_CHANNEL` isn't set, or posting with the token fails: one message with the details in an attachment, which Slack folds behind "Show more". |
 | `STANFORD_ENCRYPT` | Optional. Set as an environment variable for sites whose settings need it. |
 
 ### Variables
@@ -252,6 +254,7 @@ variables, so the caller doesn't pass them.
 
 | Variable | What it does |
 |---|---|
+| `SLACK_CHANNEL` | Optional. The channel ID (for example `C0123456789`) for `SLACK_BOT_TOKEN` messages. |
 | `CONFIG_PR_ASSIGNEE` | Optional. GitHub login (or several, comma-separated) to assign the pull requests to (the hotfix pull request and the config ones), including existing ones a later run comments on. If the person can't be assigned in that repository, the run only warns. |
 
 ### Multisites
