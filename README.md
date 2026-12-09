@@ -48,7 +48,9 @@ It runs on a plain `ubuntu-24.04` runner, with no custom container: PHP comes
 from `shivammathur/setup-php`, MySQL and Selenium run as service containers,
 and PHP's built-in web server serves the site. Each step runs one of the
 scripts in [ci/](ci), and the test site installs this package from the same
-checkout.
+checkout. PHPUnit runs with `zend.assertions=1`, so code paths that only run
+inside `assert()` (such as Drupal's cache context validation) are tested; to
+match it locally, run `php -d zend.assertions=1 vendor/bin/phpunit ...`.
 
 ### Inputs
 
