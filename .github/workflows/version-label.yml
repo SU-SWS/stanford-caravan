@@ -1,0 +1,83 @@
+# Reusable workflow: label a pull request major, minor or patch from the change
+# to the version in the extension's *.info.yml file. Release workflows that
+# tag from these labels (like K-Phoen/semver-release-action) then make the
+# version the info file says.
+#
+# Call it from a pull_request workflow in the extension's repository:
+#
+#   on:
+#     pull_request:
+#       types: [opened, synchronize, reopened]
+#   jobs:
+#     version-label:
+#       permissions:
+#         contents: read
+#         pull-requests: write
+#       uses: SU-SWS/stanford-caravan/.github/workflows/version-label.yml@12.x
+#
+# See config/.github/workflows/version-label.yml for a full caller, and
+# ci/version-label.sh for the rules.
+name: Version label
+on:
+  workflow_call:
+    inputs:
+      info-file:
+        description: The info file, relative to the repository root. Empty means its root *.info.yml file.
+        type: string
+        default: ''
+      caravan-repository:
+        description: Where the ci/ scripts come from. Change only to test a fork.
+        type: string
+        default: SU-SWS/stanford-caravan
+      caravan-ref:
+        description: 'Ref of caravan-repository for the ci/ scripts. Keep it the same as the ref in the caller''s `uses:` line.'
+        type: string
+        default: 12.x
+    outputs:
+      label:
+        description: major, minor, patch, or empty when the version didn't change.
+        value: ${{ jobs.label.outputs.label }}
+
+jobs:
+  label:
+    name: Version label
+    if: github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      label: ${{ steps.label.outputs.label }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: project
+          persist-credentials: false
+
+      - name: Get the scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.caravan-repository }}
+          ref: ${{ inputs.caravan-ref }}
+          path: caravan
+          sparse-checkout: ci
+          persist-credentials: false
+
+      - name: Fetch the base commit
+        working-directory: project
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+
+      - name: Label the version change
+        id: label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INFO_FILE: ${{ inputs.info-file }}
+        run: caravan/ci/version-label.sh project

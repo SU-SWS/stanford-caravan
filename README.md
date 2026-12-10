@@ -5,7 +5,7 @@ Maintainers: [Mike Decker](https://github.com/pookmish)
 
 Description
 ---
-CI tooling for Stanford's Drupal projects. It has two reusable GitHub Actions
+CI tooling for Stanford's Drupal projects. It has three reusable GitHub Actions
 workflows, the scripts they run, and the Codeception modules that extensions'
 tests use.
 
@@ -13,8 +13,9 @@ tests use.
 |---|---|---|---|
 | [Drupal tests](#drupal-tests) | A module, theme or profile repository | Runs PHPUnit, Codeception, PHPCS and PHPStan on the extension. | [config/.github/workflows/tests.yml](config/.github/workflows/tests.yml) |
 | [Production security update](#production-security-update) | A Drupal site repository hosted on Acquia | Builds a deployable hotfix for security advisories in the code production runs. | [config/.github/workflows/security-update.yml](config/.github/workflows/security-update.yml) |
+| [Version label](#version-label) | A module, theme or profile repository | Labels pull requests `major`, `minor` or `patch` from the version change in the `*.info.yml` file. | [config/.github/workflows/version-label.yml](config/.github/workflows/version-label.yml) |
 
-Both workflows check out their scripts from this repository at the
+Each workflow checks out its scripts from this repository at the
 `caravan-ref` input. **Keep `caravan-ref` the same as the ref on the caller's
 `uses:` line** (`@12.x`), so the workflow and its scripts come from the same
 version. A push to `12.x` changes every caller at once.
@@ -319,6 +320,63 @@ build with untracked files. The scripts run from the site repository's root.
 | `config-pr.sh` | Opens the config pull requests: one per package, and one in the site repository for config committed there. |
 | `hotfix-pr.sh` | Opens the pull request from `security/<version>` to the default branch. |
 | `lib.sh` | Shared helpers (reading `drush/drush.yml`, Slack escaping). |
+
+Version label
+---
+[.github/workflows/version-label.yml](.github/workflows/version-label.yml)
+labels a pull request from the change to the `version:` in the extension's
+root `*.info.yml` file, between the base branch's head and the pull request's
+head:
+
+| Version change | Label |
+|---|---|
+| `11.1.2` → `12.0.0` | `major` |
+| `11.1.2` → `11.2.0` | `minor` |
+| `11.1.2` → `11.1.3` | `patch` |
+| none | (none) |
+
+It removes the other two labels, and all three when the version doesn't
+change. Release workflows that tag from these labels (such as
+`K-Phoen/semver-release-action`) tag a release for any merged pull request
+with one of them, so a label left over from an earlier push would make an
+unwanted release. A label someone adds by hand to a pull request that doesn't
+change the version is removed on the next push. When either commit has no
+`X.Y.Z` version in the info file, it leaves the labels alone.
+
+Copy [config/.github/workflows/version-label.yml](config/.github/workflows/version-label.yml)
+to `.github/workflows/version-label.yml` in the extension's repository. The
+`major`, `minor` and `patch` labels must exist there.
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+jobs:
+  version-label:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: SU-SWS/stanford-caravan/.github/workflows/version-label.yml@12.x
+```
+
+The job needs `pull-requests: write`. Pull requests from forks get a read-only
+token, so the job fails on them. If the repository also uses an action that
+labels by changed files (such as `banyan/auto-label`), take `*.info.yml` out
+of its rules, or the two fight over the label.
+
+| Input | Default | What it does |
+|---|---|---|
+| `info-file` | (the root `*.info.yml`) | The info file to read, relative to the repository root. |
+| `caravan-ref` | `12.x` | Ref of this repository for `ci/version-label.sh`. |
+| `caravan-repository` | `SU-SWS/stanford-caravan` | Where the script comes from. Change only to test a fork. |
+
+The workflow's `label` output is `major`, `minor`, `patch`, or empty.
+[ci/version-label.sh](ci/version-label.sh) does the work and runs locally with
+a stub `gh` on `PATH`:
+
+```bash
+BASE_SHA=11.1.2 HEAD_SHA=11.2.0 PR_NUMBER=1 ci/version-label.sh ../my_module
+```
 
 Testing changes to this repository
 ---

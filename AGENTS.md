@@ -4,8 +4,9 @@ Guidance for AI coding agents working in this repository (`su-sws/stanford-carav
 
 ## What this repo is
 
-Test tooling for Stanford's Drupal modules, themes and profiles, plus a workflow that
-builds security hotfixes of Drupal sites. It has these parts:
+Test tooling for Stanford's Drupal modules, themes and profiles, a workflow that labels
+their pull requests by version change, plus a workflow that builds security hotfixes of
+Drupal sites. It has these parts:
 
 | Path | What it is |
 |---|---|
@@ -13,8 +14,9 @@ builds security hotfixes of Drupal sites. It has these parts:
 | `ci/` | The shell and PHP scripts that workflow runs, one per step. |
 | `.github/workflows/security-update.yml` | Reusable workflow that Drupal **site** repositories call to build security hotfixes of what their production runs on Acquia. |
 | `ci/security/` | The bash scripts the security update workflow runs. |
+| `.github/workflows/version-label.yml` | Reusable workflow that labels an extension's pull requests `major`, `minor` or `patch` from the version change in its `*.info.yml`. It runs `ci/version-label.sh`. |
 | `src/Codeception/Drupal/` | Codeception modules that extensions' tests use: `DrupalBootstrap`, `DrupalDrush`, `DrupalEntity`, `DrupalUser`. |
-| `config/` | Files copied into the test project: `composer.json` (merged in), `circleci.settings.php` (becomes `settings.php`), `phpunit.xml`, `codeception/*.yml`, `patches/`. Also `phpcs.xml` (the default coding standard), and the caller templates `config/.github/workflows/tests.yml` and `config/.github/workflows/security-update.yml`. |
+| `config/` | Files copied into the test project: `composer.json` (merged in), `circleci.settings.php` (becomes `settings.php`), `phpunit.xml`, `codeception/*.yml`, `patches/`. Also `phpcs.xml` (the default coding standard), and the caller templates `config/.github/workflows/tests.yml`, `config/.github/workflows/security-update.yml` and `config/.github/workflows/version-label.yml`. |
 
 12.x has no command-line tool. The `sws-caravan` Robo commands (`phpunit`,
 `codeception`, `back-to-dev`) were deprecated in 11.x and removed here; `ci/` and
@@ -74,7 +76,7 @@ repositories still on the Robo commands go on the 11.x branch.
 ## The ci/ scripts
 
 - These notes cover the test scripts directly in `ci/`; `ci/security/` is separate (below).
-- Each takes `<extension dir> <site dir>` (`lint.sh` only takes the extension) and
+- Each takes `<extension dir> <site dir>` (`lint.sh` and `version-label.sh` only take the extension) and
   reads its settings from environment variables listed in its header comment.
   Keep that header accurate.
 - `lib.sh` is sourced, not run. It sets `CI_DIR`, `CARAVAN_DIR` and `CONFIG_DIR`,
